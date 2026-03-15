@@ -1,140 +1,182 @@
-import * as vscode from 'vscode';
 import * as http from 'http';
-import { saveContext, MessageData } from './contextService';
+import * as vscode from 'vscode';
 
-// 服务器：全局变量
-let server: http.Server | undefined; // :后面跟变量类型
+import { saveContext, SyncRequestData } from './contextService';
 
-/**
- * 获取服务器实例
- */
+let server: http.Server | undefined;
+
 export function getServer(): http.Server | undefined {
-    return server;
+  return server;
 }
 
-/**
- * 检查服务器是否正在运行
- */
 export function isServerRunning(): boolean {
-    return server !== undefined;
+  return server !== undefined;
 }
 
-/**
- * 启动同步服务器
- */
 export function startServer(
-    outputChannel: vscode.OutputChannel, // 输出面板
-    statusBarCallback: (isActive: boolean) => void // 状态栏回调函数
+  outputChannel: vscode.OutputChannel,
+  statusBarCallback: (isActive: boolean) => void,
 ): void {
-    /* 如果服务器已经开启了 */
-    if (server) {
-        outputChannel.appendLine('⚠️ Server already running.');
-        return;
-    }
+  if (server) {
+    outputChannel.appendLine('⚠️ Server already running.');
+    return;
+  }
 
-    // 工作区路径
-    // 如果没打开工作区，则提示错误
-    const WORKSPACE_FOLDERS = vscode.workspace.workspaceFolders;
-    if (!WORKSPACE_FOLDERS) {
-        vscode.window.showErrorMessage('No workspace open.');
-        outputChannel.appendLine('No workspace open.');
-        return;
-    }
+  const workspaceFolders = vscode.workspace.workspaceFolders;
+  if (!workspaceFolders) {
+    vscode.window.showErrorMessage('No workspace open.');
+    outputChannel.appendLine('No workspace open.');
+    return;
+  }
 
-    /* 如果服务器还没开启 */
-    // 确认端口
-    const config = vscode.workspace.getConfiguration('AIContextSync');
-    const port = config.get<number>('port') || 3030; // 默认值兜底：如果||左边是undefined，则取右边
+  const config = vscode.workspace.getConfiguration('AIContextSync');
+  const port = config.get<number>('port') || 3030;
 
-    try {
-        // 创建服务器
-        server = http.createServer((req, res) => handleRequest(req, res, outputChannel));
-        // 启动服务器
-        server.listen(port, '127.0.0.1', () => {
-            // 服务器启动之后就立刻执行这个函数
-            const msg = `🚀 CoBridge Server running on port ${port}`;
-            outputChannel.appendLine(msg); // 输出面板
-            statusBarCallback(true); // 状态栏显示运行
-            vscode.window.showInformationMessage('CoBridge is ready!'); // 弹窗提示
-        });
-        // 监听错误
-        server.on('error', (err: any) => {
-            const msg = `❌ Server Error: ${err.message}`;
-            outputChannel.appendLine(msg);
-            vscode.window.showErrorMessage(msg);
-            server = undefined;
-            statusBarCallback(false); // 状态栏显示停止
-        });
-    } catch (err: any) {
-        vscode.window.showErrorMessage(`Failed to create server: ${err.message}`);
-    }
+  try {
+    server = http.createServer((req, res) => handleRequest(req, res, outputChannel));
+    server.listen(port, '127.0.0.1', () => {
+      const message = `🚀 CoBridge Server running on port ${port}`;
+      outputChannel.appendLine(message);
+      statusBarCallback(true);
+      vscode.window.showInformationMessage('CoBridge is ready!');
+    });
+
+    server.on('error', (error: Error) => {
+      const message = `❌ Server Error: ${error.message}`;
+      outputChannel.appendLine(message);
+      vscode.window.showErrorMessage(message);
+      server = undefined;
+      statusBarCallback(false);
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    vscode.window.showErrorMessage(`Failed to create server: ${message}`);
+  }
 }
 
-/**
- * 停止同步服务器
- */
 export function stopServer(
-    outputChannel: vscode.OutputChannel,
-    statusBarCallback: (active: boolean) => void
+  outputChannel: vscode.OutputChannel,
+  statusBarCallback: (active: boolean) => void,
 ): void {
-    /* 如果服务器已经开启了 */
-    if (server) {
-        server.close(); // 关闭服务器
-        server = undefined; // 清空服务器变量
-        outputChannel.appendLine('🛑 Server stopped.'); // 输出面板
-        statusBarCallback(false); // 状态栏回调
-        vscode.window.showInformationMessage('CoBridge Server stopped.'); // 弹窗提示
-    }
+  if (server) {
+    server.close();
+    server = undefined;
+    outputChannel.appendLine('🛑 Server stopped.');
+    statusBarCallback(false);
+    vscode.window.showInformationMessage('CoBridge Server stopped.');
+  }
 }
 
-/**
- * 处理 HTTP 请求
- */
 function handleRequest(
-    req: http.IncomingMessage,
-    res: http.ServerResponse,
-    outputChannel: vscode.OutputChannel
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  outputChannel: vscode.OutputChannel,
 ): void {
-    // CORS
-    res.setHeader('Access-Control-Allow-Origin', '*'); // 允许接受所有网站的请求
-    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS'); // 允许接受的请求方法
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type'); // 允许接受的请求头
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
 
-    // 预检请求
-    if (req.method === 'OPTIONS') {
-        res.writeHead(204); // 204 No Content: 请求成功，但没有响应体
-        res.end();
-        return;
-    }
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204);
+    res.end();
+    return;
+  }
 
-    // 处理 POST 请求
-    if (req.method === 'POST' && req.url === '/sync') {
-        let body = '';
-        // 接收请求体
-        req.on('data', chunk => body += chunk); // 流式传输
-        // 请求结束
-        req.on('end', async () => {
-            try {
-                // 数据解析
-                const data: MessageData[] = JSON.parse(body); // data是MessageData[]类型
-                // 源url
-                const srcUrl = data[0]?.url || 'Unknown source';
-                outputChannel.appendLine(`📦 Received context from: ${srcUrl}`);
-                // 保存上下文
-                await saveContext(data);
-                // 响应
-                res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ status: 'success' }));
-                // 提示
-                vscode.window.showInformationMessage(`Successfully synced ${data.length} messages from ${srcUrl}`);
-            } catch (err: any) {
-                outputChannel.appendLine(`❌ Error processing request: ${err.message}`);
-                res.writeHead(400);
-                res.end(JSON.stringify({ status: 'error', message: err.message }));
-            }
-        });
-    } else {
-        res.writeHead(404);
-        res.end();
-    }
+  if (req.method === 'POST' && req.url === '/sync') {
+    let body = '';
+    req.on('data', (chunk) => {
+      body += chunk;
+    });
+
+    req.on('end', async () => {
+      try {
+        const data = JSON.parse(body) as SyncRequestData;
+        const summary = summarizePayload(data);
+
+        outputChannel.appendLine(
+          `📦 Received ${summary.messageCount} messages across ${summary.conversationCount} conversation(s) from ${summary.source}`,
+        );
+
+        await saveContext(data);
+
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            status: 'success',
+            conversations: summary.conversationCount,
+            messages: summary.messageCount,
+            source: summary.source,
+          }),
+        );
+
+        vscode.window.showInformationMessage(
+          `Successfully synced ${summary.conversationCount} conversation(s) (${summary.messageCount} messages) from ${summary.source}`,
+        );
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        outputChannel.appendLine(`❌ Error processing request: ${message}`);
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ status: 'error', message }));
+      }
+    });
+
+    return;
+  }
+
+  res.writeHead(404);
+  res.end();
+}
+
+function summarizePayload(data: SyncRequestData): {
+  source: string;
+  conversationCount: number;
+  messageCount: number;
+} {
+  if (Array.isArray(data)) {
+    return {
+      source: data[0]?.url || 'Unknown source',
+      conversationCount: data.length > 0 ? 1 : 0,
+      messageCount: data.length,
+    };
+  }
+
+  if ('conversations' in data && Array.isArray(data.conversations)) {
+    return {
+      source: data.source || data.conversations[0]?.conversationUrl || 'Unknown source',
+      conversationCount: data.conversations.length,
+      messageCount: data.conversations.reduce(
+        (sum, conversation) =>
+          sum + (Array.isArray(conversation.messages) ? conversation.messages.length : 0),
+        0,
+      ),
+    };
+  }
+
+  if (!isSingleConversationRequest(data)) {
+    return {
+      source: 'Unknown source',
+      conversationCount: 0,
+      messageCount: 0,
+    };
+  }
+
+  const singleConversation = data;
+  const messages = Array.isArray(singleConversation.messages) ? singleConversation.messages : [];
+  const source =
+    (typeof singleConversation.conversationUrl === 'string' && singleConversation.conversationUrl) ||
+    (typeof singleConversation.url === 'string' && singleConversation.url) ||
+    messages[0]?.url ||
+    'Unknown source';
+
+  return {
+    source,
+    conversationCount: messages.length > 0 ? 1 : 0,
+    messageCount: messages.length,
+  };
+}
+
+function isSingleConversationRequest(
+  data: SyncRequestData,
+): data is Extract<SyncRequestData, { messages?: unknown }> {
+  return typeof data === 'object' && data !== null && !Array.isArray(data) && !('conversations' in data);
 }
